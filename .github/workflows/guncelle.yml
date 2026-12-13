@@ -1,23 +1,34 @@
 name: Veri guncelle
 on:
   schedule:
-     - cron: "0 6 * * *"
-     - cron: "30 20 * * *"
+    - cron: "0 6 * * *"
+    - cron: "30 20 * * *"
   workflow_dispatch:
 permissions:
   contents: write
+  pages: write
+  id-token: write
 jobs:
   guncelle:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.yayin.outputs.page_url }}
     env:
       GIT_DEFAULT_HASH: sha256
     steps:
       - uses: actions/checkout@v6
       - run: python3 veri_guncelle.py
+      - run: python3 site_uret.py
       - run: |
           git config user.name "bot"
           git config user.email "bot@users.noreply.github.com"
           git add futbol.db
           git diff --cached --quiet || git commit -m "Veri guncellendi"
           git push
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs
+      - uses: actions/deploy-pages@v4
+        id: yayin
