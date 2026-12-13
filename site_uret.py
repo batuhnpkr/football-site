@@ -147,11 +147,98 @@ def sonuc(m, takim):
     return "G" if at > ye else "B" if at == ye else "M"
 
 
+def v_bag(m, yol="mac/"):
+    return mac_bag(m, '<span class="v">v</span>', yol)
+
+
+def takim_ozeti(db, takim, kod, liste):
+    """liste: takımın oynanmış maçları. (etiket -> değer) sözlüğü döndürür."""
+    n = len(liste)
+    g, b, y = (sum(sonuc(x, takim) == h for x in liste) for h in "GBM")
+    at = [x["ms_ev"] if x["ev"] == takim else x["ms_dep"] for x in liste]
+    ye = [x["ms_dep"] if x["ev"] == takim else x["ms_ev"] for x in liste]
+    ort = lambda toplam, adet: f"{toplam / adet:.2f}" if adet else "-"
+    kartlar = []
+    for x in liste:
+        d = db.execute("SELECT * FROM mac_istatistik WHERE lig=? AND tarih=? AND ev=? AND deplasman=?",
+                       (kod, x["tarih"], x["ev"], x["deplasman"])).fetchone()
+        taraf = "ev" if x["ev"] == takim else "dep"
+        if d and d[f"{taraf}_sari"] is not None:
+            kartlar.append(d[f"{taraf}_sari"])
+    return {
+        "Maç": n, "Galibiyet": g, "Beraberlik": b, "Mağlubiyet": y,
+        "Puan ort.": ort(3 * g + b, n), "Attığı gol ort.": ort(sum(at), n),
+        "Yediği gol ort.": ort(sum(ye), n),
+        "2,5 üst": yuzde(sum(x["ms_ev"] + x["ms_dep"] > 2 for x in liste), n),
+        "KG var": yuzde(sum(x["ms_ev"] > 0 and x["ms_dep"] > 0 for x in liste), n),
+        "Gol yemediği": yuzde(sum(v == 0 for v in ye), n),
+        "Sarı kart ort.": ort(sum(kartlar), len(kartlar)),
+    }
+
+
+def karsi_tablo(sol, sag):
+    satirlar = "".join(f"<tr><td>{sol[k]}</td><th>{k}</th><td>{sag[k]}</td></tr>" for k in sol)
+    return f'<table class="karsi">{satirlar}</table>'
+
+
+def kisa_liste(takim, liste):
+    satirlar = []
+    for x in liste:
+        evde = x["ev"] == takim
+        rakip = x["deplasman"] if evde else x["ev"]
+        satirlar.append((mac_bag(x, bicim(zaman(x["tarih"], x["saat"]), False), ""),
+                         f'{bag(rakip, "../takim/")} <small>({"İ" if evde else "D"})</small>',
+                         mac_bag(x, f"<b>{skor(x['ms_ev'], x['ms_dep'])}</b>", ""),
+                         rozet(sonuc(x, takim))))
+    return tablo(["Tarih", "Rakip", "Skor", ""], satirlar)
+
+
+def karsilastirma_sayfasi(db, m, once):
+    """Oynanmamış maç: iki takım sağlı sollu."""
+    ev, dep, kod = m["ev"], m["deplasman"], m["lig"]
+    yil = sezon_yili(m["tarih"])
+    t = zaman(m["tarih"], m["saat"])
+    takimin = {tk: [x for x in reversed(once) if tk in (x["ev"], x["deplasman"])] for tk in (ev, dep)}
+    bu_sezon = {tk: [x for x in takimin[tk] if sezon_yili(x["tarih"]) == yil] for tk in (ev, dep)}
+
+    html = (f'<p><a href="../index.html#{kod}">← {LIGLER[kod]}</a></p>'
+            f'<div class="iki baslik"><h1>{bag(ev, "../takim/")}</h1><span class="v">v</span>'
+            f'<h1>{bag(dep, "../takim/")}</h1></div>'
+            f'<p class="orta"><small>{bicim(t, bool(m["saat"]))} (TSİ)</small></p>')
+
+    bolumler = (
+        (f"{sezon_adi(yil)} genel", bu_sezon[ev], bu_sezon[dep]),
+        (f"{sezon_adi(yil)}: ev sahibi iç sahada, konuk deplasmanda",
+         [x for x in bu_sezon[ev] if x["ev"] == ev], [x for x in bu_sezon[dep] if x["deplasman"] == dep]),
+        ("Veritabanındaki tüm sezonlar", takimin[ev], takimin[dep]),
+    )
+    for baslik, sol, sag in bolumler:
+        html += (f'<h2 class="orta">{baslik}</h2>'
+                 + karsi_tablo(takim_ozeti(db, ev, kod, sol), takim_ozeti(db, dep, kod, sag)))
+
+    html += '<h2 class="orta">Son 10 maç</h2><div class="iki sutun">'
+    for takim in (ev, dep):
+        html += f"<div><h3>{escape(ad(takim))}</h3>{kisa_liste(takim, takimin[takim][:10])}</div>"
+    html += "</div>"
+
+    aralarinda = [x for x in reversed(once) if {x["ev"], x["deplasman"]} == {ev, dep}]
+    html += '<h2 class="orta">Aralarındaki maçlar</h2>'
+    if aralarinda:
+        g, b, y = (sum(sonuc(x, ev) == h for x in aralarinda) for h in "GBM")
+        html += (f'<p class="orta">{escape(ad(ev))} {g} · Beraberlik {b} · {escape(ad(dep))} {y}</p>'
+                 + mac_listesi(aralarinda))
+    else:
+        html += '<p class="orta">Veritabanında önceki karşılaşma yok.</p>'
+    return html
+
+
 def mac_sayfasi(db, m, maclar):
     """maclar: aynı ligin tüm maçları. Karşılaştırmalar bu maçtan öncekilerle yapılır."""
     ev, dep, kod = m["ev"], m["deplasman"], m["lig"]
     an = (m["tarih"], m["saat"] or "")
     once = [x for x in maclar if x["ms_ev"] is not None and (x["tarih"], x["saat"] or "") < an]
+    if m["ms_ev"] is None:
+        return karsilastirma_sayfasi(db, m, once)
     yil = sezon_yili(m["tarih"])
     t = zaman(m["tarih"], m["saat"])
     orta = skor(m["ms_ev"], m["ms_dep"]) if m["ms_ev"] is not None else "-"
@@ -236,9 +323,9 @@ def lig_bolumu(db, kod, simdi):
                 for m in reversed(sezon[-20:])]
 
     bekleyen, gelecek = bekleyen_ve_gelecek(hepsi, simdi)
-    satir = lambda liste: [(mac_bag(m, bicim(t, bool(m["saat"]))), bag(m["ev"]), bag(m["deplasman"]))
+    satir = lambda liste: [(bicim(t, bool(m["saat"])), bag(m["ev"]), v_bag(m), bag(m["deplasman"]))
                            for t, m in liste]
-    basliklar = ["Tarih (TSİ)", "Ev", "Deplasman"]
+    basliklar = ["Tarih (TSİ)", "Ev", "", "Deplasman"]
     bekleyen_html = ("<h2>Sonuç bekleniyor</h2>" + tablo(basliklar, satir(bekleyen))) if bekleyen else ""
 
     return (f"<h2>Puan durumu {sezon_adi(yil)}</h2>"
@@ -280,8 +367,8 @@ def takim_sayfasi(takim, kod, maclar, sezon, simdi):
         sayac[f"{iy}/{ms}"] += 1
 
     bekleyen, gelecek = bekleyen_ve_gelecek(maclar, simdi)
-    basliklar = ["Tarih (TSİ)", "Ev", "Deplasman"]
-    satir = lambda liste: [(mac_bag(m, bicim(t, bool(m["saat"])), "../mac/"), bag(m["ev"], ""), bag(m["deplasman"], ""))
+    basliklar = ["Tarih (TSİ)", "Ev", "", "Deplasman"]
+    satir = lambda liste: [(bicim(t, bool(m["saat"])), bag(m["ev"], ""), v_bag(m, "../mac/"), bag(m["deplasman"], ""))
                            for t, m in liste]
 
     html = (f'<p><a href="../index.html#{kod}">← {LIGLER[kod]}</a></p><h1>{escape(ad(takim))}</h1>'
@@ -319,6 +406,12 @@ button.secili{background:#1f9d55}
 th,td{padding:6px 8px;text-align:left;border-bottom:1px solid #243242}th{color:#8b9bab;font-weight:500}
 i{display:inline-block;width:18px;margin-right:2px;border-radius:3px;text-align:center;font-style:normal;font-size:12px}
 a{color:#6cb6ff;text-decoration:none}a:hover{text-decoration:underline}
+.v{display:inline-block;min-width:28px;line-height:24px;border-radius:12px;background:#1f9d55;color:#fff;text-align:center;font-weight:700}
+.orta{text-align:center}h3{font-size:15px;margin:8px 0}
+.iki{display:grid;gap:12px}.baslik{grid-template-columns:1fr auto 1fr;align-items:center;text-align:center}
+.sutun{grid-template-columns:repeat(2,minmax(0,1fr))}.sutun th,.sutun td{padding:5px 4px;font-size:13px}
+.karsi td{width:35%;text-align:center;font-weight:600}.karsi th{text-align:center}
+@media(max-width:700px){.sutun{grid-template-columns:1fr}.baslik h1{font-size:20px}}
 .G{background:#1f9d55}.B{background:#8a7a1f}.M{background:#b3403a}
 </style></head><body>
 __GOVDE__
