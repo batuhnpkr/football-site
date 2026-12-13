@@ -9,8 +9,10 @@ jobs:
   guncelle:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      GIT_DEFAULT_HASH: sha256
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: python3 veri_guncelle.py
       - run: |
           git config user.name "bot"
