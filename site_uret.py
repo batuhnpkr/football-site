@@ -80,6 +80,127 @@ def bekleyen_ve_gelecek(maclar, simdi):
     return [x for x in liste if x[0] <= simdi], [x for x in liste if x[0] > simdi]
 
 
+SAYFALAR = set()   # maç sayfası üretilecek dosya adları
+
+
+def mac_dosyasi(m):
+    return f"{m['lig']}-{m['tarih']}-{dosya(m['ev'])[:-5]}-{dosya(m['deplasman'])}".lower()
+
+
+def mac_bag(m, yazi, yol="mac/"):
+    """Maçın sayfası varsa yazıyı bağlantıya çevirir."""
+    f = mac_dosyasi(m)
+    return f'<a href="{yol}{f}">{yazi}</a>' if f in SAYFALAR else yazi
+
+
+def yuzde(adet, n):
+    return f"%{round(100 * adet / n)}" if n else "-"
+
+
+def isaret(a, b):
+    return "1" if a > b else "X" if a == b else "2"
+
+
+def lig_istatistikleri(db, kod, sezon, yil):
+    n = len(sezon)
+    say = lambda kosul: yuzde(sum(bool(kosul(m)) for m in sezon), n)
+    genel = [(n, f"{sum(m['ms_ev'] + m['ms_dep'] for m in sezon) / n:.2f}",
+              say(lambda m: m["ms_ev"] > m["ms_dep"]), say(lambda m: m["ms_ev"] == m["ms_dep"]),
+              say(lambda m: m["ms_ev"] < m["ms_dep"]), say(lambda m: m["ms_ev"] + m["ms_dep"] > 1),
+              say(lambda m: m["ms_ev"] + m["ms_dep"] > 2), say(lambda m: m["ms_ev"] + m["ms_dep"] > 3),
+              say(lambda m: m["ms_ev"] > 0 and m["ms_dep"] > 0))]
+    html = ("<h2>Lig istatistikleri</h2>"
+            + tablo(["Maç", "Gol ort.", "Ev", "Berabere", "Dep.", "1,5 üst", "2,5 üst", "3,5 üst", "KG var"], genel))
+
+    iyli = [m for m in sezon if m["iy_ev"] is not None]
+    sayac = {f"{a}/{b}": 0 for a in "1X2" for b in "1X2"}
+    for m in iyli:
+        sayac[f"{isaret(m['iy_ev'], m['iy_dep'])}/{isaret(m['ms_ev'], m['ms_dep'])}"] += 1
+    html += ("<h2>Lig İY/MS oranları</h2><small>1: ev sahibi, X: beraberlik, 2: deplasman</small>"
+             + tablo(list(sayac), [[yuzde(v, len(iyli)) for v in sayac.values()]]))
+
+    k = db.execute("""SELECT AVG(ev_faul + dep_faul), AVG(ev_sari + dep_sari),
+                             AVG(ev_kirmizi + dep_kirmizi)
+                      FROM mac_istatistik WHERE lig=? AND tarih>=?""", (kod, f"{yil}-07-01")).fetchone()
+    if any(v is not None for v in k):
+        html += ("<h2>Maç başı faul ve kart</h2>"
+                 + tablo(["Faul", "Sarı kart", "Kırmızı kart"],
+                         [["-" if v is None else f"{v:.2f}" for v in k]]))
+    return html
+
+
+def mac_listesi(maclar, takim=None):
+    """Oynanmış maçlar tablosu; takim verilirse sonuç rozeti de eklenir."""
+    satirlar = []
+    for m in maclar:
+        s = [mac_bag(m, bicim(zaman(m["tarih"], m["saat"]), False), ""), bag(m["ev"], "../takim/"),
+             mac_bag(m, f"<b>{skor(m['ms_ev'], m['ms_dep'])}</b>", ""), bag(m["deplasman"], "../takim/"),
+             skor(m["iy_ev"], m["iy_dep"])]
+        if takim:
+            s.append(rozet(sonuc(m, takim)))
+        satirlar.append(s)
+    return tablo(["Tarih", "Ev", "MS", "Deplasman", "İY"] + ([""] if takim else []), satirlar)
+
+
+def sonuc(m, takim):
+    at, ye = (m["ms_ev"], m["ms_dep"]) if m["ev"] == takim else (m["ms_dep"], m["ms_ev"])
+    return "G" if at > ye else "B" if at == ye else "M"
+
+
+def mac_sayfasi(db, m, maclar):
+    """maclar: aynı ligin tüm maçları. Karşılaştırmalar bu maçtan öncekilerle yapılır."""
+    ev, dep, kod = m["ev"], m["deplasman"], m["lig"]
+    an = (m["tarih"], m["saat"] or "")
+    once = [x for x in maclar if x["ms_ev"] is not None and (x["tarih"], x["saat"] or "") < an]
+    yil = sezon_yili(m["tarih"])
+    t = zaman(m["tarih"], m["saat"])
+    orta = skor(m["ms_ev"], m["ms_dep"]) if m["ms_ev"] is not None else "-"
+
+    html = (f'<p><a href="../index.html#{kod}">← {LIGLER[kod]}</a></p>'
+            f'<h1>{bag(ev, "../takim/")} {orta} {bag(dep, "../takim/")}</h1>'
+            f'<small>{bicim(t, bool(m["saat"]))} (TSİ)'
+            + (f' · İlk yarı {skor(m["iy_ev"], m["iy_dep"])}' if m["iy_ev"] is not None else "")
+            + "</small>")
+
+    d = db.execute("SELECT * FROM mac_istatistik WHERE lig=? AND tarih=? AND ev=? AND deplasman=?",
+                   (kod, m["tarih"], ev, dep)).fetchone()
+    if d:
+        satirlar = [(etiket, "-" if d[f"ev_{k}"] is None else d[f"ev_{k}"],
+                     "-" if d[f"dep_{k}"] is None else d[f"dep_{k}"])
+                    for etiket, k in (("Faul", "faul"), ("Sarı kart", "sari"), ("Kırmızı kart", "kirmizi"))]
+        html += "<h2>Maç istatistikleri</h2>" + tablo(["", escape(ad(ev)), escape(ad(dep))], satirlar)
+
+    # Sezon karşılaştırması: ev sahibinin iç saha, konuğun deplasman satırı ayrıca verilir
+    satirlar = []
+    for takim, evde, etiket in ((ev, None, "genel"), (ev, True, "iç saha"),
+                                (dep, None, "genel"), (dep, False, "deplasman")):
+        liste = [x for x in once if sezon_yili(x["tarih"]) == yil and takim in (x["ev"], x["deplasman"])
+                 and (evde is None or (x["ev"] == takim) == evde)]
+        n = len(liste)
+        g, b, y = (sum(sonuc(x, takim) == h for x in liste) for h in "GBM")
+        at = sum(x["ms_ev"] if x["ev"] == takim else x["ms_dep"] for x in liste)
+        ye = sum(x["ms_dep"] if x["ev"] == takim else x["ms_ev"] for x in liste)
+        satirlar.append((f"{escape(ad(takim))} ({etiket})", n, g, b, y, at, ye,
+                         yuzde(sum(x["ms_ev"] + x["ms_dep"] > 2 for x in liste), n),
+                         yuzde(sum(x["ms_ev"] > 0 and x["ms_dep"] > 0 for x in liste), n)))
+    html += (f"<h2>{sezon_adi(yil)} karşılaştırma (maç öncesi)</h2>"
+             + tablo(["", "O", "G", "B", "M", "AG", "YG", "2,5 üst", "KG var"], satirlar))
+
+    aralarinda = [x for x in reversed(once) if {x["ev"], x["deplasman"]} == {ev, dep}]
+    html += "<h2>Aralarındaki maçlar</h2>"
+    if aralarinda:
+        g, b, y = (sum(sonuc(x, ev) == h for x in aralarinda) for h in "GBM")
+        html += (f"<p>{len(aralarinda)} maç: {escape(ad(ev))} {g} galibiyet, {b} beraberlik, "
+                 f"{escape(ad(dep))} {y} galibiyet</p>" + mac_listesi(aralarinda))
+    else:
+        html += "<p>Veritabanında önceki karşılaşma yok.</p>"
+
+    for takim in (ev, dep):
+        son = [x for x in reversed(once) if takim in (x["ev"], x["deplasman"])][:10]
+        html += f"<h2>{escape(ad(takim))}: önceki 10 maç</h2>" + mac_listesi(son, takim)
+    return html
+
+
 def puan_durumu(maclar):
     """maclar: tarihe göre sıralı, oynanmış maçlar."""
     t = {}
@@ -109,19 +230,20 @@ def lig_bolumu(db, kod, simdi):
              f"<b>{v['p']}</b>", rozet(v["form"][-5:]))
             for i, (takim, v) in enumerate(puan_durumu(sezon), 1)]
 
-    sonuclar = [(bicim(zaman(m["tarih"], m["saat"]), False), bag(m["ev"]),
-                 f"<b>{skor(m['ms_ev'], m['ms_dep'])}</b>", bag(m["deplasman"]),
+    sonuclar = [(mac_bag(m, bicim(zaman(m["tarih"], m["saat"]), False)), bag(m["ev"]),
+                 mac_bag(m, f"<b>{skor(m['ms_ev'], m['ms_dep'])}</b>"), bag(m["deplasman"]),
                  skor(m["iy_ev"], m["iy_dep"]))
                 for m in reversed(sezon[-20:])]
 
     bekleyen, gelecek = bekleyen_ve_gelecek(hepsi, simdi)
-    satir = lambda liste: [(bicim(t, bool(m["saat"])), bag(m["ev"]), bag(m["deplasman"]))
+    satir = lambda liste: [(mac_bag(m, bicim(t, bool(m["saat"]))), bag(m["ev"]), bag(m["deplasman"]))
                            for t, m in liste]
     basliklar = ["Tarih (TSİ)", "Ev", "Deplasman"]
     bekleyen_html = ("<h2>Sonuç bekleniyor</h2>" + tablo(basliklar, satir(bekleyen))) if bekleyen else ""
 
     return (f"<h2>Puan durumu {sezon_adi(yil)}</h2>"
             + tablo(["#", "Takım", "O", "G", "B", "M", "AG", "YG", "AV", "P", "Son 5"], puan)
+            + lig_istatistikleri(db, kod, sezon, yil)
             + bekleyen_html
             + "<h2>Gelecek maçlar</h2>" + tablo(basliklar, satir(gelecek))
             + "<h2>Son sonuçlar</h2>" + tablo(["Tarih", "Ev", "MS", "Deplasman", "İY"], sonuclar))
@@ -159,7 +281,7 @@ def takim_sayfasi(takim, kod, maclar, sezon, simdi):
 
     bekleyen, gelecek = bekleyen_ve_gelecek(maclar, simdi)
     basliklar = ["Tarih (TSİ)", "Ev", "Deplasman"]
-    satir = lambda liste: [(bicim(t, bool(m["saat"])), bag(m["ev"], ""), bag(m["deplasman"], ""))
+    satir = lambda liste: [(mac_bag(m, bicim(t, bool(m["saat"])), "../mac/"), bag(m["ev"], ""), bag(m["deplasman"], ""))
                            for t, m in liste]
 
     html = (f'<p><a href="../index.html#{kod}">← {LIGLER[kod]}</a></p><h1>{escape(ad(takim))}</h1>'
@@ -174,8 +296,8 @@ def takim_sayfasi(takim, kod, maclar, sezon, simdi):
     html += "<h2>Gelecek maçlar</h2>" + tablo(basliklar, satir(gelecek))
 
     for yil in sorted({sezon_yili(m["tarih"]) for m in oynanan}, reverse=True):
-        liste = [(bicim(zaman(m["tarih"], m["saat"]), False), bag(m["ev"], ""),
-                  f"<b>{skor(m['ms_ev'], m['ms_dep'])}</b>", bag(m["deplasman"], ""),
+        liste = [(mac_bag(m, bicim(zaman(m["tarih"], m["saat"]), False), "../mac/"), bag(m["ev"], ""),
+                  mac_bag(m, f"<b>{skor(m['ms_ev'], m['ms_dep'])}</b>", "../mac/"), bag(m["deplasman"], ""),
                   skor(m["iy_ev"], m["iy_dep"]), rozet(bakis(m)[3]))
                  for m in reversed(oynanan) if sezon_yili(m["tarih"]) == yil]
         html += (f"<h2>{sezon_adi(yil)} maçları</h2>"
@@ -189,7 +311,7 @@ SABLON = """<!doctype html>
 <title>__BASLIK__</title>
 <style>
 body{font:15px system-ui,sans-serif;margin:0 auto;max-width:860px;padding:16px;background:#0f1720;color:#e6edf3}
-h1{margin:0 0 4px}h2{font-size:17px;margin:28px 0 8px}small{color:#8b9bab}
+h1{margin:0 0 4px}h1 a{color:inherit}h2{font-size:17px;margin:28px 0 8px}small{color:#8b9bab}
 nav{display:flex;flex-wrap:wrap;gap:6px;margin-top:14px}
 button{background:#1b2733;color:inherit;border:0;border-radius:6px;padding:8px 12px;cursor:pointer}
 button.secili{background:#1f9d55}
@@ -224,6 +346,16 @@ def main():
     db = sqlite3.connect(KOK / "futbol.db")
     db.row_factory = sqlite3.Row
     simdi = datetime.now(TR)
+    # Güncel sezonun maçları ve skoru olmayan maçlar için sayfa üretilir
+    secilen = []
+    for kod in LIGLER:
+        maclar = db.execute("SELECT * FROM maclar WHERE lig=? ORDER BY tarih, saat", (kod,)).fetchall()
+        oynanan = [m for m in maclar if m["ms_ev"] is not None]
+        if oynanan:
+            yil = sezon_yili(oynanan[-1]["tarih"])
+            secilen += [(m, maclar) for m in maclar if m["ms_ev"] is None or sezon_yili(m["tarih"]) == yil]
+    SAYFALAR.update(mac_dosyasi(m) for m, _ in secilen)
+
     ana = (ANA.replace("__ZAMAN__", bicim(simdi))
            .replace("__KODLAR__", str(list(LIGLER)))
            .replace("__DUGMELER__", "".join(f"<button>{a}</button>" for a in LIGLER.values()))
@@ -244,7 +376,11 @@ def main():
             kendi = [m for m in maclar if takim in (m["ev"], m["deplasman"])]
             yaz(klasor / dosya(takim), ad(takim), takim_sayfasi(takim, kod, kendi, sezon, simdi))
             sayi += 1
-    print(f"docs/index.html ve {sayi} takım sayfası yazıldı")
+    (KOK / "docs" / "mac").mkdir(exist_ok=True)
+    for m, maclar in secilen:
+        baslik = f"{ad(m['ev'])} - {ad(m['deplasman'])}"
+        yaz(KOK / "docs" / "mac" / mac_dosyasi(m), baslik, mac_sayfasi(db, m, maclar))
+    print(f"docs/index.html, {sayi} takım ve {len(secilen)} maç sayfası yazıldı")
 
 
 if __name__ == "__main__":
